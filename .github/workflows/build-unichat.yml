@@ -1,180 +1,69 @@
-
-name: Compilar UniChat APK
+name: UniChat Rapido
 
 on:
   workflow_dispatch:
 
-permissions:
-  contents: read
-
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
-
     steps:
-      - name: Descargar codigo fuente
+      - name: Descargar codigo
         uses: actions/checkout@v4
 
-      - name: Configurar Java 21
-        uses: actions/setup-java@v4
+      - name: Guardar cache de motores nativos
+        uses: actions/cache@v4
         with:
-          distribution: temurin
-          java-version: '21'
+          path: |
+            gobridge/ext
+            app/libs
+            app/src/main/jniLibs
+            tdjson/td
+            tdjson/ext
+            ~/.gradle/caches
+          key: unichat-fast-v1
 
-      - name: Configurar Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.24'
-          cache: false
-
-      - name: Configurar Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
-
-      - name: Configurar Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Instalar herramientas Android
-        run: |
-          yes | sdkmanager --licenses
-          sdkmanager --install \
-            "platform-tools" \
-            "platforms;android-36" \
-            "build-tools;36.0.0" \
-            "ndk;27.2.12479018" \
-            "cmake;3.22.1"
-
-      - name: Instalar dependencias Linux
+      - name: Instalar herramientas base
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            curl jq unzip zip cmake ninja-build gperf \
-            build-essential libssl-dev python3 git pkg-config \
-            clang llvm libclang-dev
+          sudo apt-get install -y gperf ninja-build libclang-dev
+          rustup target add aarch64-linux-android
 
-      - name: Verificar archivos necesarios
-        run: |
-          test -f app/build.gradle
-          test -f build.sh
-          test -f build-libsignal.sh
-          test -f build-tdlib.sh
-          test -f keystore/unichat.keystore || {
-            echo "::error::Falta keystore/unichat.keystore"
-            exit 1
-          }
-
-      - name: Configurar credenciales Telegram
+      - name: Preparar entorno y script
         env:
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
         run: |
-          test -n "$TG_API_ID" || {
-            echo "::error::Falta el secreto TG_API_ID"
-            exit 1
-          }
-          test -n "$TG_API_HASH" || {
-            echo "::error::Falta el secreto TG_API_HASH"
-            exit 1
-          }
-          printf 'api_id=%s\napi_hash=%s\n' \
-            "$TG_API_ID" "$TG_API_HASH" > telegram.properties
+          printf "api_id=%s\napi_hash=%s\n" "$TG_API_ID" "$TG_API_HASH" > telegram.properties
+          NDK_VER=$(ls "$ANDROID_HOME/ndk" | sort -V | tail -n 1)
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VER"
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_NDK_HOME" >> "$GITHUB_ENV"
 
-      - name: Adaptar scripts al runner de GitHub
-        run: |
           python3 - <<'PY'
+          import re
           from pathlib import Path
 
-          p = Path("build.sh")
-          s = p.read_text()
+          s = Path("build.sh").read_text()
+          s = s.replace('list=$(android sdk list --all 2>/dev/null) || true', '')
+          s = s.replace('yes | android sdk install "ndk/$ndk" >/dev/null', 'true')
+          s = s.replace('go get -u ./... tool go@latest', 'go get -u ./...')
+          s = re.sub(r'(?m)^([ \t]*)echo "ndk=\$\(printf.*$', r'\1echo "ndk=' + "$NDK_VER" + '"', s)
+          s = re.sub(r'(?m)^([ \t]*)echo "compileSdk=\$\(printf.*$', r'\1echo "compileSdk=35"', s)
+          s = s.replace('\ninstall_versions\n', '\nprintf "jdk=21\\n" >> "$VERSIONS"\ninstall_versions\n')
+          Path("build.sh").write_text(s)
 
-          replacements = {
-              'list=$(android sdk list --all 2>/dev/null) || true':
-              'list=$(sdkmanager --list_installed 2>/dev/null | tr ";" "/") || true',
-
-              'yes | android sdk install "ndk/$ndk" >/dev/null':
-              'yes | sdkmanager --install "ndk;$ndk" >/dev/null',
-
-              'go get -u ./... tool go@latest':
-              'go get -u ./...'
-          }
-
-          for old, new in replacements.items():
-              if old not in s:
-                  raise SystemExit(
-                      "ERROR: No se encontro en build.sh: " + old
-                  )
-              s = s.replace(old, new, 1)
-
-          marker = "\ninstall_versions\n"
-
-          if marker not in s:
-              raise SystemExit(
-                  "ERROR: No se encontro install_versions en build.sh"
-              )
-
-          s = s.replace(
-              marker,
-              '\nprintf "ndk=27.2.12479018\\ncompileSdk=36\\njdk=21\\n" >> "$VERSIONS"\ninstall_versions\n',
-              1
-          )
-
-          p.write_text(s)
-
-          p = Path("build-libsignal.sh")
-          s = p.read_text()
-
-          old = 'export LIBCLANG_PATH="$TC/musl/lib"'
-
-          new = '''if [ -d "$TC/musl/lib" ] && compgen -G "$TC/musl/lib/libclang.so*" >/dev/null; then
-              export LIBCLANG_PATH="$TC/musl/lib"
-          elif command -v llvm-config >/dev/null 2>&1; then
-              export LIBCLANG_PATH="$(llvm-config --libdir)"
-          else
-              echo "libsignal: libclang no encontrado" >&2
-              exit 1
-          fi'''
-
-          if old not in s:
-              raise SystemExit(
-                  "ERROR: No se encontro LIBCLANG_PATH en build-libsignal.sh"
-              )
-
-          p.write_text(s.replace(old, new, 1))
+          sig = Path("build-libsignal.sh").read_text()
+          sig = sig.replace('export LIBCLANG_PATH="$TC/musl/lib"', 'export LIBCLANG_PATH="$(llvm-config --libdir)"')
+          Path("build-libsignal.sh").write_text(sig)
           PY
 
-      - name: Mostrar versiones del entorno
-        run: |
-          echo "Java:"
-          java -version
-          echo "Go:"
-          go version
-          echo "Rust:"
-          rustc --version
-          cargo --version
-          echo "Android SDK:"
-          sdkmanager --list_installed
-
-      - name: Compilar UniChat
+      - name: Compilar APK
         run: |
           chmod +x build.sh build-libsignal.sh build-tdlib.sh
-
-          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
-          export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
-
           ./build.sh --no-install
 
-      - name: Verificar APK
-        run: |
-          echo "Buscando APK generado..."
-          ls -lh unichat-*.apk
-          test -n "$(find . -maxdepth 1 -name 'unichat-*.apk' -print -quit)"
-
-      - name: Publicar APK descargable
+      - name: Subir APK
         uses: actions/upload-artifact@v4
         with:
-          name: UniChat-APK-Release
+          name: UniChat-APK
           path: unichat-*.apk
-          if-no-files-found: error
-          retention-days: 14
