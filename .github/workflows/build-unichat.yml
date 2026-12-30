@@ -1,4 +1,3 @@
-
 name: Compilar UniChat APK
 
 on:
@@ -34,13 +33,12 @@ jobs:
         with:
           targets: aarch64-linux-android
 
-      - name: Configurar Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Instalar herramientas Android
         shell: bash
         run: |
           set -eo pipefail
+
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
 
           yes | sdkmanager --licenses || true
 
@@ -113,7 +111,6 @@ jobs:
           path = Path("build.sh")
           content = path.read_text()
 
-          # Adaptar la consulta del Android SDK.
           replacements = {
               'list=$(android sdk list --all 2>/dev/null) || true':
               'list=$(sdkmanager --list_installed 2>/dev/null | tr ";" "/") || true',
@@ -133,7 +130,6 @@ jobs:
 
               content = content.replace(old, new, 1)
 
-          # Fijar NDK y compileSdk.
           content, count_ndk = re.subn(
               r'(?m)^([ \t]*)echo "ndk=\$\(printf.*$',
               r'\1echo "ndk=27.2.12479018"',
@@ -153,7 +149,6 @@ jobs:
                   "ERROR: No se pudieron fijar NDK y compileSdk."
               )
 
-          # Fijar JDK después de resolver las versiones y antes de instalarlas.
           marker = "\ninstall_versions\n"
 
           if marker not in content:
@@ -169,17 +164,29 @@ jobs:
 
           path.write_text(content)
 
-          print("build.sh adaptado correctamente.")
-          print("JDK: 21")
-          print("NDK: 27.2.12479018")
-          print("compileSdk: 35")
+          p_sig = Path("build-libsignal.sh")
+          s_sig = p_sig.read_text()
+          old_clang = 'export LIBCLANG_PATH="$TC/musl/lib"'
+          new_clang = '''if [ -d "$TC/musl/lib" ] && compgen -G "$TC/musl/lib/libclang.so*" >/dev/null; then
+              export LIBCLANG_PATH="$TC/musl/lib"
+          elif command -v llvm-config >/dev/null 2>&1; then
+              export LIBCLANG_PATH="$(llvm-config --libdir)"
+          else
+              echo "libsignal: libclang no encontrado; instala libclang-dev" >&2
+              exit 1
+          fi'''
+          if old_clang not in s_sig:
+              raise SystemExit("ERROR: No se encontro LIBCLANG_PATH en build-libsignal.sh")
+          p_sig.write_text(s_sig.replace(old_clang, new_clang, 1))
 
+          print("Scripts adaptados correctamente.")
           PY
 
       - name: Mostrar versiones instaladas
         shell: bash
         run: |
           set -e
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
 
           echo "===== JAVA ====="
           java -version
@@ -212,6 +219,8 @@ jobs:
 
           echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$ANDROID_NDK_ROOT" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
 
           echo "Entorno Android preparado."
 
