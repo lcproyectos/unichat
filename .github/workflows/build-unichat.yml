@@ -1,3 +1,4 @@
+
 name: Compilar UniChat APK
 
 on:
@@ -8,7 +9,6 @@ permissions:
 
 jobs:
   build:
-    name: Construir APK Release
     runs-on: ubuntu-24.04
     timeout-minutes: 180
 
@@ -16,7 +16,7 @@ jobs:
       - name: Descargar codigo fuente
         uses: actions/checkout@v4
 
-      - name: Configurar Java
+      - name: Configurar Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -33,83 +33,61 @@ jobs:
         with:
           targets: aarch64-linux-android
 
+      - name: Configurar Android SDK
+        uses: android-actions/setup-android@v3
+
       - name: Instalar herramientas Android
-        shell: bash
         run: |
-          set -eo pipefail
-
-          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
-
-          yes | sdkmanager --licenses || true
-
+          yes | sdkmanager --licenses
           sdkmanager --install \
             "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
             "ndk;27.2.12479018" \
             "cmake;3.22.1"
 
       - name: Instalar dependencias Linux
-        shell: bash
         run: |
-          set -e
-
           sudo apt-get update
-
           sudo apt-get install -y \
             curl jq unzip zip cmake ninja-build gperf \
             build-essential libssl-dev python3 git pkg-config \
             clang llvm libclang-dev
 
-      - name: Verificar archivos del proyecto
-        shell: bash
+      - name: Verificar archivos necesarios
         run: |
-          set -e
-
           test -f app/build.gradle
           test -f build.sh
           test -f build-libsignal.sh
           test -f build-tdlib.sh
-
-          if [ ! -f keystore/unichat.keystore ]; then
-            echo "::error::No se encuentra keystore/unichat.keystore"
+          test -f keystore/unichat.keystore || {
+            echo "::error::Falta keystore/unichat.keystore"
             exit 1
-          fi
-
-          echo "Archivos del proyecto encontrados."
+          }
 
       - name: Configurar credenciales Telegram
-        shell: bash
         env:
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
         run: |
-          set -e
-
           test -n "$TG_API_ID" || {
-            echo "::error::Falta TG_API_ID"
+            echo "::error::Falta el secreto TG_API_ID"
             exit 1
           }
-
           test -n "$TG_API_HASH" || {
-            echo "::error::Falta TG_API_HASH"
+            echo "::error::Falta el secreto TG_API_HASH"
             exit 1
           }
-
           printf 'api_id=%s\napi_hash=%s\n' \
             "$TG_API_ID" "$TG_API_HASH" > telegram.properties
 
-      - name: Adaptar scripts para GitHub Actions
-        shell: bash
+      - name: Adaptar scripts al runner de GitHub
         run: |
-          set -euo pipefail
-
           python3 - <<'PY'
           from pathlib import Path
-          import re
 
-          path = Path("build.sh")
-          content = path.read_text()
+          p = Path("build.sh")
+          s = p.read_text()
 
           replacements = {
               'list=$(android sdk list --all 2>/dev/null) || true':
@@ -123,142 +101,80 @@ jobs:
           }
 
           for old, new in replacements.items():
-              if old not in content:
+              if old not in s:
                   raise SystemExit(
-                      "ERROR: No se encontro en build.sh:\n" + old
+                      "ERROR: No se encontro en build.sh: " + old
                   )
-
-              content = content.replace(old, new, 1)
-
-          content, count_ndk = re.subn(
-              r'(?m)^([ \t]*)echo "ndk=\$\(printf.*$',
-              r'\1echo "ndk=27.2.12479018"',
-              content,
-              count=1
-          )
-
-          content, count_sdk = re.subn(
-              r'(?m)^([ \t]*)echo "compileSdk=\$\(printf.*$',
-              r'\1echo "compileSdk=35"',
-              content,
-              count=1
-          )
-
-          if count_ndk != 1 or count_sdk != 1:
-              raise SystemExit(
-                  "ERROR: No se pudieron fijar NDK y compileSdk."
-              )
+              s = s.replace(old, new, 1)
 
           marker = "\ninstall_versions\n"
 
-          if marker not in content:
+          if marker not in s:
               raise SystemExit(
                   "ERROR: No se encontro install_versions en build.sh"
               )
 
-          content = content.replace(
+          s = s.replace(
               marker,
-              '\nprintf "jdk=21\\n" >> "$VERSIONS"\ninstall_versions\n',
+              '\nprintf "ndk=27.2.12479018\\ncompileSdk=36\\njdk=21\\n" >> "$VERSIONS"\ninstall_versions\n',
               1
           )
 
-          path.write_text(content)
+          p.write_text(s)
 
-          p_sig = Path("build-libsignal.sh")
-          s_sig = p_sig.read_text()
-          old_clang = 'export LIBCLANG_PATH="$TC/musl/lib"'
-          new_clang = '''if [ -d "$TC/musl/lib" ] && compgen -G "$TC/musl/lib/libclang.so*" >/dev/null; then
+          p = Path("build-libsignal.sh")
+          s = p.read_text()
+
+          old = 'export LIBCLANG_PATH="$TC/musl/lib"'
+
+          new = '''if [ -d "$TC/musl/lib" ] && compgen -G "$TC/musl/lib/libclang.so*" >/dev/null; then
               export LIBCLANG_PATH="$TC/musl/lib"
           elif command -v llvm-config >/dev/null 2>&1; then
               export LIBCLANG_PATH="$(llvm-config --libdir)"
           else
-              echo "libsignal: libclang no encontrado; instala libclang-dev" >&2
+              echo "libsignal: libclang no encontrado" >&2
               exit 1
           fi'''
-          if old_clang not in s_sig:
-              raise SystemExit("ERROR: No se encontro LIBCLANG_PATH en build-libsignal.sh")
-          p_sig.write_text(s_sig.replace(old_clang, new_clang, 1))
 
-          print("Scripts adaptados correctamente.")
+          if old not in s:
+              raise SystemExit(
+                  "ERROR: No se encontro LIBCLANG_PATH en build-libsignal.sh"
+              )
+
+          p.write_text(s.replace(old, new, 1))
           PY
 
-      - name: Mostrar versiones instaladas
-        shell: bash
+      - name: Mostrar versiones del entorno
         run: |
-          set -e
-          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
-
-          echo "===== JAVA ====="
+          echo "Java:"
           java -version
-
-          echo "===== GO ====="
+          echo "Go:"
           go version
-
-          echo "===== RUST ====="
+          echo "Rust:"
           rustc --version
           cargo --version
-
-          echo "===== ANDROID SDK ====="
+          echo "Android SDK:"
           sdkmanager --list_installed
 
-          echo "===== NDK ====="
-          ls "$ANDROID_HOME/ndk"
-
-      - name: Preparar entorno Android
-        shell: bash
+      - name: Compilar UniChat
         run: |
-          set -e
+          chmod +x build.sh build-libsignal.sh build-tdlib.sh
 
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
           export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
 
-          if [ ! -d "$ANDROID_NDK_HOME" ]; then
-            echo "::error::No se encontro el NDK"
-            exit 1
-          fi
-
-          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_ROOT=$ANDROID_NDK_ROOT" >> "$GITHUB_ENV"
-          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-
-          echo "Entorno Android preparado."
-
-      - name: Compilar UniChat
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          chmod +x build.sh build-libsignal.sh build-tdlib.sh
-
-          echo "===== INICIANDO COMPILACION ====="
-
           ./build.sh --no-install
 
-          echo "===== COMPILACION FINALIZADA ====="
-
       - name: Verificar APK
-        shell: bash
         run: |
-          set -e
-
-          APK=$(find . -maxdepth 1 -type f \
-            -name 'unichat-*.apk' | head -n 1)
-
-          if [ -z "$APK" ]; then
-            echo "::error::No se genero ningun APK"
-            exit 1
-          fi
-
-          echo "APK generado: $APK"
-          ls -lh "$APK"
-
-          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
+          echo "Buscando APK generado..."
+          ls -lh unichat-*.apk
+          test -n "$(find . -maxdepth 1 -name 'unichat-*.apk' -print -quit)"
 
       - name: Publicar APK descargable
         uses: actions/upload-artifact@v4
         with:
           name: UniChat-APK-Release
-          path: ${{ env.APK_PATH }}
+          path: unichat-*.apk
           if-no-files-found: error
           retention-days: 14
