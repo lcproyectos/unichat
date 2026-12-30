@@ -10,7 +10,7 @@ jobs:
       - name: Descargar codigo fuente
         uses: actions/checkout@v4
 
-      - name: Guardar cache de TDLib y Go para compilar rapido
+      - name: Guardar cache de TDLib y Go
         uses: actions/cache@v4
         with:
           path: |
@@ -20,7 +20,7 @@ jobs:
             tdjson/td
             tdjson/ext
             ~/.gradle/caches
-          key: unichat-native-v1
+          key: unichat-native-v2
 
       - name: Instalar herramientas de sistema
         run: |
@@ -42,49 +42,13 @@ jobs:
         run: |
           rustup target add aarch64-linux-android
 
-      - name: Generar versions.properties y telegram.properties limpios
+      - name: Configurar claves y adaptar build.sh a GitHub Actions
         run: |
-          python3 - << 'EOF'
-          import os, re, urllib.request
-
-          ndk_dir = os.path.join(os.environ['ANDROID_HOME'], 'ndk')
-          plat_dir = os.path.join(os.environ['ANDROID_HOME'], 'platforms')
-          ndk_ver = sorted(os.listdir(ndk_dir))[-1]
-          sdk_ver = sorted([int(p.replace('android-', '')) for p in os.listdir(plat_dir) if p.startswith('android-') and p.replace('android-', '').isdigit()])[-1]
-
-          lines = [
-              "gradle=8.12.1",
-              "agp=8.8.0",
-              "kotlin=2.1.10",
-              "jdk=21",
-              "protoc=29.3",
-              f"ndk={ndk_ver}",
-              f"compileSdk={sdk_ver}"
-          ]
-
-          with open("app/build.gradle") as f:
-              content = f.read()
-
-          coords = re.findall(r"lib\('([^']+)'\)", content)
-          for coord in coords:
-              g, a = coord.split(':')
-              url = f"https://google.com{g.replace('.', '/')}/{a}/maven-metadata.xml"
-              try:
-                  xml = urllib.request.urlopen(url, timeout=10).read().decode()
-              except Exception:
-                  url = f"https://maven.org{g.replace('.', '/')}/{a}/maven-metadata.xml"
-                  xml = urllib.request.urlopen(url, timeout=10).read().decode()
-              vers = re.findall(r"<version>([0-9]+(?:\.[0-9]+)*)</version>", xml)
-              lines.append(f"{g}/{a}={vers[-1]}")
-
-          with open("versions.properties", "w") as out:
-              out.write("\n".join(lines) + "\n")
-          print("versions.properties generado:\n" + "\n".join(lines))
-          EOF
           printf "api_id=${{ secrets.TG_API_ID }}\napi_hash=${{ secrets.TG_API_HASH }}\n" > telegram.properties
-
-      - name: Ajustar build.sh para usar NDK preinstalado
-        run: |
+          NDK_VER=$(ls "$ANDROID_HOME/ndk" | sort -V | tail -n 1)
+          SDK_VER=$(ls "$ANDROID_HOME/platforms" | sed 's/android-//' | sort -n | tail -n 1)
+          sed -i "s|ndk=\$(.*)|ndk=$NDK_VER|g" build.sh
+          sed -i "s|compileSdk=\$(.*)|compileSdk=$SDK_VER|g" build.sh
           sed -i 's/yes | android sdk install/# skip android sdk install/g' build.sh
 
       - name: Compilar UniChat completo
