@@ -10,25 +10,45 @@ jobs:
       - name: Descargar codigo fuente
         uses: actions/checkout@v4
 
-      - name: Instalar herramientas de compilacion en Ubuntu
+      - name: Instalar herramientas de sistema
         run: |
           sudo apt-get update
           sudo apt-get install -y curl jq unzip zip cmake ninja-build gperf build-essential libssl-dev python3
 
-      - name: Configurar Java 17 y Go
+      - name: Configurar Java 21, Go y Rust
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
-      - name: Configurar Go
+      - name: Instalar Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.23'
+          go-version: '1.24'
 
-      - name: Crear telegram.properties con tus claves
+      - name: Instalar Rust para Android
         run: |
+          rustup target add aarch64-linux-android
+
+      - name: Configurar Android SDK, NDK y versions.properties
+        run: |
+          NDK_VER=$(ls "$ANDROID_HOME/ndk" | sort -V | tail -n 1)
+          SDK_VER=$(ls "$ANDROID_HOME/platforms" | sed 's/android-//' | sort -n | tail -n 1)
+          echo "Usando NDK: $NDK_VER y SDK: $SDK_VER"
+          cat <<EOF > versions.properties
+          gradle=8.12.1
+          agp=8.8.0
+          kotlin=2.1.10
+          jdk=21
+          protoc=29.3
+          ndk=$NDK_VER
+          compileSdk=$SDK_VER
+          EOF
           printf "api_id=${{ secrets.TG_API_ID }}\napi_hash=${{ secrets.TG_API_HASH }}\n" > telegram.properties
+
+      - name: Ajustar build.sh para usar NDK preinstalado
+        run: |
+          sed -i 's/yes | android sdk install/# skip android sdk install/g' build.sh
 
       - name: Compilar UniChat completo
         run: |
