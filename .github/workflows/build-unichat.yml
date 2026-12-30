@@ -20,7 +20,7 @@ jobs:
             tdjson/td
             tdjson/ext
             ~/.gradle/caches
-          key: unichat-native-v3
+          key: unichat-native-v4
 
       - name: Instalar herramientas de sistema
         run: |
@@ -47,7 +47,7 @@ jobs:
           printf "api_id=${{ secrets.TG_API_ID }}\napi_hash=${{ secrets.TG_API_HASH }}\n" > telegram.properties
           NDK_VER=$(ls "$ANDROID_HOME/ndk" | sort -V | tail -n 1)
           sed -i 's/yes | android sdk install/# skip android sdk install/g' build.sh
-          sed -i "s|install_versions|printf '\nndk=$NDK_VER\ncompileSdk=35\n' >> versions.properties\ninstall_versions|" build.sh
+          sed -i "s|install_versions() {|install_versions() {\n    printf '\\nndk=$NDK_VER\\ncompileSdk=35\\n' >> \"\$VERSIONS\"|" build.sh
 
       - name: Compilar UniChat completo
         run: |
