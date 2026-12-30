@@ -20,7 +20,7 @@ jobs:
             tdjson/td
             tdjson/ext
             ~/.gradle/caches
-          key: unichat-native-v2
+          key: unichat-native-v3
 
       - name: Instalar herramientas de sistema
         run: |
@@ -42,14 +42,12 @@ jobs:
         run: |
           rustup target add aarch64-linux-android
 
-      - name: Configurar claves y adaptar build.sh a GitHub Actions
+      - name: Configurar claves y fijar compileSdk=35 en build.sh
         run: |
           printf "api_id=${{ secrets.TG_API_ID }}\napi_hash=${{ secrets.TG_API_HASH }}\n" > telegram.properties
           NDK_VER=$(ls "$ANDROID_HOME/ndk" | sort -V | tail -n 1)
-          SDK_VER=$(ls "$ANDROID_HOME/platforms" | sed 's/android-//' | sort -n | tail -n 1)
-          sed -i "s|ndk=\$(.*)|ndk=$NDK_VER|g" build.sh
-          sed -i "s|compileSdk=\$(.*)|compileSdk=$SDK_VER|g" build.sh
           sed -i 's/yes | android sdk install/# skip android sdk install/g' build.sh
+          sed -i "s|install_versions|printf '\nndk=$NDK_VER\ncompileSdk=35\n' >> versions.properties\ninstall_versions|" build.sh
 
       - name: Compilar UniChat completo
         run: |
