@@ -1,61 +1,255 @@
+
 name: Compilar UniChat APK
 
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
-    runs-on: ubuntu-latest
+    name: Construir APK Release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+
     steps:
       - name: Descargar codigo fuente
         uses: actions/checkout@v4
 
-      - name: Guardar cache de TDLib y Go
-        uses: actions/cache@v4
-        with:
-          path: |
-            gobridge/ext
-            app/libs
-            app/src/main/jniLibs
-            tdjson/td
-            tdjson/ext
-            ~/.gradle/caches
-          key: unichat-native-v4
-
-      - name: Instalar herramientas de sistema
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y curl jq unzip zip cmake ninja-build gperf build-essential libssl-dev python3
-
-      - name: Configurar Java 21, Go y Rust
+      - name: Configurar Java
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '21'
 
-      - name: Instalar Go
+      - name: Configurar Go
         uses: actions/setup-go@v5
         with:
           go-version: '1.24'
+          cache: false
 
-      - name: Instalar Rust para Android
-        run: |
-          rustup target add aarch64-linux-android
+      - name: Configurar Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
 
-      - name: Configurar claves y fijar compileSdk=35 en build.sh
-        run: |
-          printf "api_id=${{ secrets.TG_API_ID }}\napi_hash=${{ secrets.TG_API_HASH }}\n" > telegram.properties
-          NDK_VER=$(ls "$ANDROID_HOME/ndk" | sort -V | tail -n 1)
-          sed -i 's/yes | android sdk install/# skip android sdk install/g' build.sh
-          sed -i "s|install_versions() {|install_versions() {\n    printf '\\nndk=$NDK_VER\\ncompileSdk=35\\n' >> \"\$VERSIONS\"|" build.sh
+      - name: Configurar Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Compilar UniChat completo
+      - name: Instalar herramientas Android
+        shell: bash
         run: |
-          chmod +x build.sh
+          set -eo pipefail
+
+          yes | sdkmanager --licenses || true
+
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;27.2.12479018" \
+            "cmake;3.22.1"
+
+      - name: Instalar dependencias Linux
+        shell: bash
+        run: |
+          set -e
+
+          sudo apt-get update
+
+          sudo apt-get install -y \
+            curl jq unzip zip cmake ninja-build gperf \
+            build-essential libssl-dev python3 git pkg-config \
+            clang llvm libclang-dev
+
+      - name: Verificar archivos del proyecto
+        shell: bash
+        run: |
+          set -e
+
+          test -f app/build.gradle
+          test -f build.sh
+          test -f build-libsignal.sh
+          test -f build-tdlib.sh
+
+          if [ ! -f keystore/unichat.keystore ]; then
+            echo "::error::No se encuentra keystore/unichat.keystore"
+            exit 1
+          fi
+
+          echo "Archivos del proyecto encontrados."
+
+      - name: Configurar credenciales Telegram
+        shell: bash
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          set -e
+
+          test -n "$TG_API_ID" || {
+            echo "::error::Falta TG_API_ID"
+            exit 1
+          }
+
+          test -n "$TG_API_HASH" || {
+            echo "::error::Falta TG_API_HASH"
+            exit 1
+          }
+
+          printf 'api_id=%s\napi_hash=%s\n' \
+            "$TG_API_ID" "$TG_API_HASH" > telegram.properties
+
+      - name: Adaptar scripts para GitHub Actions
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          path = Path("build.sh")
+          content = path.read_text()
+
+          # Adaptar la consulta del Android SDK.
+          replacements = {
+              'list=$(android sdk list --all 2>/dev/null) || true':
+              'list=$(sdkmanager --list_installed 2>/dev/null | tr ";" "/") || true',
+
+              'yes | android sdk install "ndk/$ndk" >/dev/null':
+              'yes | sdkmanager --install "ndk;$ndk" >/dev/null',
+
+              'go get -u ./... tool go@latest':
+              'go get -u ./...'
+          }
+
+          for old, new in replacements.items():
+              if old not in content:
+                  raise SystemExit(
+                      "ERROR: No se encontro en build.sh:\n" + old
+                  )
+
+              content = content.replace(old, new, 1)
+
+          # Fijar NDK y compileSdk.
+          content, count_ndk = re.subn(
+              r'(?m)^([ \t]*)echo "ndk=\$\(printf.*$',
+              r'\1echo "ndk=27.2.12479018"',
+              content,
+              count=1
+          )
+
+          content, count_sdk = re.subn(
+              r'(?m)^([ \t]*)echo "compileSdk=\$\(printf.*$',
+              r'\1echo "compileSdk=35"',
+              content,
+              count=1
+          )
+
+          if count_ndk != 1 or count_sdk != 1:
+              raise SystemExit(
+                  "ERROR: No se pudieron fijar NDK y compileSdk."
+              )
+
+          # Fijar JDK después de resolver las versiones y antes de instalarlas.
+          marker = "\ninstall_versions\n"
+
+          if marker not in content:
+              raise SystemExit(
+                  "ERROR: No se encontro install_versions en build.sh"
+              )
+
+          content = content.replace(
+              marker,
+              '\nprintf "jdk=21\\n" >> "$VERSIONS"\ninstall_versions\n',
+              1
+          )
+
+          path.write_text(content)
+
+          print("build.sh adaptado correctamente.")
+          print("JDK: 21")
+          print("NDK: 27.2.12479018")
+          print("compileSdk: 35")
+
+          PY
+
+      - name: Mostrar versiones instaladas
+        shell: bash
+        run: |
+          set -e
+
+          echo "===== JAVA ====="
+          java -version
+
+          echo "===== GO ====="
+          go version
+
+          echo "===== RUST ====="
+          rustc --version
+          cargo --version
+
+          echo "===== ANDROID SDK ====="
+          sdkmanager --list_installed
+
+          echo "===== NDK ====="
+          ls "$ANDROID_HOME/ndk"
+
+      - name: Preparar entorno Android
+        shell: bash
+        run: |
+          set -e
+
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+
+          if [ ! -d "$ANDROID_NDK_HOME" ]; then
+            echo "::error::No se encontro el NDK"
+            exit 1
+          fi
+
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_NDK_ROOT" >> "$GITHUB_ENV"
+
+          echo "Entorno Android preparado."
+
+      - name: Compilar UniChat
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          chmod +x build.sh build-libsignal.sh build-tdlib.sh
+
+          echo "===== INICIANDO COMPILACION ====="
+
           ./build.sh --no-install
 
-      - name: Subir APK generado
+          echo "===== COMPILACION FINALIZADA ====="
+
+      - name: Verificar APK
+        shell: bash
+        run: |
+          set -e
+
+          APK=$(find . -maxdepth 1 -type f \
+            -name 'unichat-*.apk' | head -n 1)
+
+          if [ -z "$APK" ]; then
+            echo "::error::No se genero ningun APK"
+            exit 1
+          fi
+
+          echo "APK generado: $APK"
+          ls -lh "$APK"
+
+          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
+
+      - name: Publicar APK descargable
         uses: actions/upload-artifact@v4
         with:
-          name: UniChat-APK
-          path: unichat-*.apk
+          name: UniChat-APK-Release
+          path: ${{ env.APK_PATH }}
+          if-no-files-found: error
+          retention-days: 14
