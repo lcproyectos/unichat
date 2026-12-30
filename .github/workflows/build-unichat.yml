@@ -10,7 +10,12 @@ jobs:
       - name: Descargar codigo fuente
         uses: actions/checkout@v4
 
-      - name: Configurar Java 17
+      - name: Instalar herramientas de compilacion en Ubuntu
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl jq unzip zip cmake ninja-build gperf build-essential libssl-dev python3
+
+      - name: Configurar Java 17 y Go
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
